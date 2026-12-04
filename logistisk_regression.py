@@ -226,10 +226,11 @@ class PersonalPronounLogisticRegression:
                 for token in doc:
                     if not token.is_space:
                         w = token.lower_
-                        if w not in self.word2id:
-                            self.word2id[w] = len(self.id2word)
-                            self.id2word.append(w)
-                        self.word_count[w] += 1
+                        if is_training:
+                            if w not in self.word2id:
+                                self.word2id[w] = len(self.id2word)
+                                self.id2word.append(w)
+                            self.word_count[w] += 1
 
                         curr_idx = len(tokens)
                         dist_propn = (
