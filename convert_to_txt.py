@@ -7,7 +7,7 @@ from urllib.parse import unquote
 from bs4 import BeautifulSoup
 
 INPUT_DIR = Path("books")
-OUTPUT_DIR = Path("books_txt")
+OUTPUT_DIR = Path("data")
 OUTPUT_DIR.mkdir(exist_ok=True)
 
 

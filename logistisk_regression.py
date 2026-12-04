@@ -9,7 +9,7 @@ Kodning av senaste (icke-namn) substantivet:
     prev_noun_suf2 = "et" (huset, bordet) ger stark signal för det.
     prev_noun_suf3 = "rna" (hundarna, bilarna) ger stark signal för de/dem.
 - Random indexing vektorn för senaste substantivet
-    Varje dimension är ett eget särdrag, 100-200 dimensioner
+    Varje dimension är ett eget särdrag, 200 dimensioner
 - Skala alla ovan med avstånd till substantivet
     Prev_noun_dist = 1 / (1 + 0.1 * d)
 
@@ -64,7 +64,7 @@ class PersonalPronounLogisticRegression:
         self.rv = None
         self.cv = None
 
-        # Global (alla tokens)
+        # Global (alla unika tokens)
         self.id2word = []
         self.word2id = {}
         self.word_count = Counter()
@@ -91,6 +91,46 @@ class PersonalPronounLogisticRegression:
         self.N_PRONOUNS = len(self.PERSONAL_PRONOUNS)
         self.pronoun2id = {p: i for i, p in enumerate(self.PERSONAL_PRONOUNS)}
 
+        # Ändelser av substantiv
+
+        self.NOUN_SUFFIX_GROUPS = [
+            ("en", "n"),  # (den)
+            ("et", "t"),  # (det)
+            ("rna", "na"),  # (de/dem)
+            ("ar", "er", "or"),  # (de/dem)
+        ]
+        self.N_NOUN_SUFFIXES = len(self.NOUN_SUFFIX_GROUPS)
+
+        # Namnlistor (SCB)
+        self.N_PROPN_FEATURES = 3  # [male, female, other]
+        self.male_names = self._load_name_list("namn/mansnamn.csv")
+        self.female_names = self._load_name_list("namn/kvinnonamn.csv")
+
+        # POS taggar från spaCy biblioteket
+        self.POS_TAGS = [
+            "ADJ",
+            "ADP",
+            "ADV",
+            "AUX",
+            "CCONJ",
+            "DET",
+            "INTJ",
+            "NOUN",
+            "NUM",
+            "PART",
+            "PRON",
+            "PROPN",
+            "PUNCT",
+            "SCONJ",
+            "SYM",
+            "VERB",
+            "X",
+            "PAD",
+            "<gap>",
+        ]
+        self.pos2id = {pos: i for i, pos in enumerate(self.POS_TAGS)}
+        self.N_POS = len(self.POS_TAGS)
+
         # N vanligaste orden i träningsdatan
         self.most_common_words = None
         self.most_common2id = None
@@ -113,6 +153,7 @@ class PersonalPronounLogisticRegression:
             "theta": self.theta,
             "cv": self.cv,
             "word2id": self.word2id,
+            "most_common_words": self.most_common_words,
             "most_common2id": self.most_common2id,
             "V_most_common": self.V_most_common,
             "PERSONAL_PRONOUNS": self.PERSONAL_PRONOUNS,
@@ -132,15 +173,44 @@ class PersonalPronounLogisticRegression:
 
     def evaluate(self, test_files):
         test_books, test_pronouns = self._process_files(test_files, is_training=False)
-        x_test, y_test = self._build_features_and_labels(test_books, test_pronouns)
 
-        probs = self.softmax(x_test)
-        test_loss = self.compute_loss(x_test, y_test)
-        preds = np.argmax(probs, axis=1)
-        accuracy = np.mean(preds == y_test) * 100
+        correct = 0
+        total = 0
+        loss_sum = 0.0
 
+        for tokens, gap_indices in zip(test_books, test_pronouns):
+            gap_set = set(gap_indices)
+            prev_probs = None
+            prev_pron_idx = None
+
+            for gap_idx in gap_indices:
+                true_id = self.pronoun2id[tokens[gap_idx][0].lower()]
+                prev_dist = (
+                    (gap_idx - prev_pron_idx) if prev_pron_idx is not None else None
+                )
+
+                c, v = self._extract_gap_features(
+                    tokens, gap_idx, gap_set, prev_probs, prev_dist
+                )
+
+                # softmax på en enskild rad: (16, k) @ (k,) -> (16,)
+                z = self.theta[:, c] @ np.asarray(v, dtype=np.float32)
+                z -= np.max(z)
+                probs = np.exp(z)
+                probs /= np.sum(probs)
+                pred_id = int(np.argmax(probs))
+                loss_sum += -np.log(probs[true_id] + 1e-12)
+                correct += int(pred_id == true_id)
+                total += 1
+
+                # Uppdatera med modellens fördelning inför nästa lucka
+                prev_probs = probs
+                prev_pron_idx = gap_idx
+
+        test_loss = loss_sum / total
+        accuracy = (correct / total) * 100
         print(
-            f"Test loss: {test_loss:.4f} | Test accuracy: {accuracy:.2f}% ({np.sum(preds == y_test)}/{len(y_test)} rätt)"
+            f"Test loss: {test_loss:.4f} | Test accuracy: {accuracy:.2f}% ({correct}/{total} rätt)"
         )
         return test_loss, accuracy
 
@@ -178,11 +248,11 @@ class PersonalPronounLogisticRegression:
         grad = (x_batch.T @ error).T / m
         return grad
 
-    def minibatch_fit(self):
+    def minibatch_fit(self, iterations=20000):
         """
         Performs Mini-batch Gradient Descent.
         """
-        for i in range(100000):
+        for i in range(iterations):
 
             indices = np.random.randint(0, self.DATAPOINTS, size=self.MINIBATCH_SIZE)
 
@@ -313,87 +383,223 @@ class PersonalPronounLogisticRegression:
         norms[norms == 0] = 1
         self.cv = self.cv / norms
 
-    def _build_features_and_labels(self, books, pronoun_positions):
-        offsets = self.LR_WORD_OFFSETS  # t.ex. (-2, -1, 1, 2)
-        n_slots = len(offsets)
+    def _load_name_list(self, filepath):
+        path = Path(filepath)
+        if not path.exists():
+            print(f"Varning: Hittade inte namnlistan {filepath}")
+            return set()
+        return {
+            line.strip().lower()
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if len(line.strip()) > 1
+        }
 
-        # Topp-orden + UNK + PAD per grannposition
+    def _total_features(self):
+        """
+        Returnerar totala antalet features
+        """
+        return (
+            1
+            + len(self.LR_WORD_OFFSETS) * self.V_most_common
+            + len(self.LR_WORD_OFFSETS) * self.N_POS
+            + self.cv.shape[1]
+            + self.N_PRONOUNS
+            + self.N_NOUN_SUFFIXES
+            + self.N_PROPN_FEATURES
+        )
+
+    def _extract_gap_features(
+        self, tokens, gap_idx, gap_set, prev_pron_id, prev_pron_dist
+    ):
+        offsets = self.LR_WORD_OFFSETS
+        n_tokens = len(tokens)
+        vocab_size = self.V_most_common
+
         unk_id = self.most_common2id["UNK"]
         pad_id = self.most_common2id["PAD"]
         gap_id = self.most_common2id["<gap>"]
-        vocab_size = self.V_most_common
-        onehot_cols = n_slots * vocab_size
 
+        # Kolumnlayout: [0: bias] [1..onehot] [..RI] [..prev_pron (16 st)]
         bias_col = 0
         onehot_start = 1
-        onehot_cols = n_slots * vocab_size
-        ri_start = onehot_start + onehot_cols
-        ri_dim = self.cv.shape[1]
-        total_cols = ri_start + ri_dim
+        pos_start = onehot_start + len(offsets) * vocab_size
+        ri_start = pos_start + len(offsets) * self.N_POS
+        noun_suf_start = ri_start + self.cv.shape[1]
+        propn_start = noun_suf_start + self.N_NOUN_SUFFIXES
+        prev_pron_start = propn_start + self.N_PROPN_FEATURES
 
-        rows = []
-        cols = []
-        vals = []
-        labels = []
+        cols = [bias_col]
+        vals = [1.0]
 
+        # 1. One-hot och POS för grannord
+        pos_pad_id = self.pos2id["PAD"]
+        pos_gap_id = self.pos2id["<gap>"]
+        pos_x_id = self.pos2id["X"]
+        for slot, offset in enumerate(offsets):
+
+            position = gap_idx + offset
+            if not (0 <= position < n_tokens):
+                w_idx = pad_id
+                p_idx = pos_pad_id
+            elif position in gap_set:
+                w_idx = gap_id
+                p_idx = pos_gap_id
+            else:
+                w_idx = self.most_common2id.get(tokens[position][0].lower(), unk_id)
+                p_idx = self.pos2id.get(tokens[position][1], pos_x_id)
+
+            # One-hot för grannord
+            cols.append(onehot_start + slot * vocab_size + w_idx)
+            vals.append(1.0)
+
+            # One-hot för grannordets POS-tagg
+            cols.append(pos_start + slot * self.N_POS + p_idx)
+            vals.append(1.0)
+
+        # 2. RI-vektor för senaste substantiv
+        dist_noun = tokens[gap_idx][4]
+        if dist_noun is not None and dist_noun > 0:
+            noun_lower = tokens[gap_idx - dist_noun][0].lower()
+            ri_word_id = self.word2id.get(noun_lower)
+            weight = 1.0 / (1.0 + 0.1 * dist_noun)
+            if ri_word_id is not None:
+                ri_vec = self.cv[ri_word_id] * weight
+                nonzero_dims = np.flatnonzero(ri_vec)
+                if nonzero_dims.size > 0:
+                    cols.extend((ri_start + nonzero_dims).tolist())
+                    vals.extend(ri_vec[nonzero_dims].tolist())
+
+            # Eventuellt kapa bort s i slutet av substantiv om det är i genetiv
+            noun_stem = (
+                noun_lower[:-1]
+                if noun_lower.endswith("s") and len(noun_lower) > 3
+                else noun_lower
+            )
+            # Kolla vilket suffix substantivet har och lägga till som vikt
+            for suf_idx, suffixes in enumerate(self.NOUN_SUFFIX_GROUPS):
+                if noun_stem.endswith(suffixes):
+                    cols.append(noun_suf_start + suf_idx)
+                    vals.append(weight)
+
+        # 3. Ta reda på om senaste egennamn är man eller kvinna
+        dist_propn = tokens[gap_idx][3]
+        if dist_propn is not None and dist_propn > 0:
+            propn_lower = tokens[gap_idx - dist_propn][0].lower()
+            weight = 1.0 / (1.0 + 0.1 * dist_propn)
+
+            # Hantera dubbelnamn och genitiv-s
+            base_name = propn_lower.split("-")[0]
+            candidates = [base_name]
+            if base_name.endswith("s") and len(base_name) > 2:
+                candidates.append(base_name[:-1])
+
+            if any(name in self.male_names for name in candidates):
+                cols.append(propn_start + 0)  # prev_propn_is_male
+            elif any(name in self.female_names for name in candidates):
+                cols.append(propn_start + 1)  # prev_propn_is_female
+            else:
+                cols.append(propn_start + 2)  # prev_propn_other
+            vals.append(weight)
+
+        # 4. Senaste pronomen (enskilt, avståndsviktat)
+        if prev_pron_id is not None and prev_pron_dist is not None:
+            weight = 1.0 / (1.0 + 0.1 * prev_pron_dist)
+            if isinstance(prev_pron_id, (int, np.integer)):
+                cols.append(prev_pron_start + prev_pron_id)
+                vals.append(weight)
+            else:
+                # Alla sannolikheter för vad tidigare pronomen var
+                cols.extend(range(prev_pron_start, prev_pron_start + self.N_PRONOUNS))
+                vals.extend((prev_pron_id * weight).tolist())
+
+        return cols, vals
+
+    def _build_features_and_labels(self, books, pronoun_positions):
+        rows, cols, vals, labels = [], [], [], []
         row_idx = 0
 
         for tokens, gap_indices in zip(books, pronoun_positions):
-            n_tokens = len(tokens)
             gap_set = set(gap_indices)
+            prev_pron_id = None
+            prev_pron_idx = None
 
+            # loopa igenom varje lucka
             for gap_idx in gap_indices:
-                word, _, _, _, dist_noun = tokens[gap_idx]
-                labels.append(self.pronoun2id[word.lower()])
+                # identifiera sanna värdet i nuvarande lucka
+                true_id = self.pronoun2id[tokens[gap_idx][0].lower()]
+                # lägga till facit till labels-listan
+                labels.append(true_id)
 
-                # 0. Dummy-variabeln: alltid 1.0 på varje rad
-                rows.append(row_idx)
-                cols.append(bias_col)
-                vals.append(1.0)
+                # distans till föregående pronomen
+                prev_dist = (
+                    (gap_idx - prev_pron_idx) if prev_pron_idx is not None else None
+                )
 
-                # 1. One-hot-särdrag för grannorden runt pronomenluckan
-                for slot, offset in enumerate(offsets):
-                    pos = gap_idx + offset
-                    if not (0 <= pos < n_tokens):
-                        w_idx = pad_id
-                    elif pos in gap_set:
-                        w_idx = gap_id
-                    else:
-                        neighbor_lower = tokens[pos][0].lower()
-                        w_idx = self.most_common2id.get(neighbor_lower, unk_id)
+                # ta reda på särdragen för en position
+                c, v = self._extract_gap_features(
+                    tokens, gap_idx, gap_set, prev_pron_id, prev_dist
+                )
 
-                    col_idx = slot * vocab_size + w_idx
-                    rows.append(row_idx)
-                    cols.append(col_idx)
-                    vals.append(1.0)
-
-                # 2. RI-vektor för senaste substantiv, viktad med 1 / dist_noun
-                if dist_noun is not None and dist_noun > 0:
-                    noun_pos = gap_idx - dist_noun
-                    noun_lower = tokens[noun_pos][0].lower()
-                    ri_word_id = self.word2id.get(noun_lower)
-
-                    if ri_word_id is not None:
-                        weight = 1.0 / (1 + 0.1 * dist_noun)
-                        ri_vec = self.cv[ri_word_id] * weight
-
-                        # Lägg bara till icke-nollor så matrisen förblir gles
-                        nonzero_dims = np.flatnonzero(ri_vec)
-                        if nonzero_dims.size > 0:
-                            rows.extend([row_idx] * nonzero_dims.size)
-                            cols.extend((onehot_cols + nonzero_dims).tolist())
-                            vals.extend(ri_vec[nonzero_dims].tolist())
-
+                # lägger till så många rader som icke-nollor av särdragen för nuvarande position
+                rows.extend([row_idx] * len(c))
+                # förlänga columner och värdena i varje
+                cols.extend(c)
+                vals.extend(v)
                 row_idx += 1
 
+                # uppdatera med facit inför nästa lucka
+                prev_pron_id = true_id
+                prev_pron_idx = gap_idx
+
+        # bygga spare-matrisen
         x = csr_matrix(
             (np.asarray(vals, dtype=np.float32), (rows, cols)),
-            shape=(row_idx, total_cols),
+            shape=(row_idx, self._total_features()),
             dtype=np.float32,
         )
+        # facit
         y = np.asarray(labels, dtype=np.int64)
-
         return x, y
+
+    """
+    sjukt AI genererad kod nedan för att se vilka features som väger tyngst
+    """
+
+    def ablate_blocks(self, test_files):
+        n_offsets = len(self.LR_WORD_OFFSETS)
+        w_start = 1
+        pos_start = w_start + n_offsets * self.V_most_common
+        ri_start = pos_start + n_offsets * self.N_POS
+        suf_start = ri_start + self.cv.shape[1]
+        propn_start = suf_start + self.N_NOUN_SUFFIXES
+        prev_start = propn_start + self.N_PROPN_FEATURES
+        end = self.theta.shape[1]
+
+        blocks = {
+            "Grannord": (w_start, pos_start),
+            "POS-taggar": (pos_start, ri_start),
+            "RI-vektor": (ri_start, suf_start),
+            "Substantivändelser": (suf_start, propn_start),
+            "Egennamn (SCB)": (propn_start, prev_start),
+            "Senaste pronomen": (prev_start, end),
+        }
+
+        original_theta = self.theta.copy()
+        print("=== Baslinje (alla särdrag) ===")
+        base_loss, base_acc = self.evaluate(test_files)
+
+        for name, (start, stop) in blocks.items():
+            if start == stop:
+                continue
+            self.theta = original_theta.copy()
+            self.theta[:, start:stop] = 0.0
+            print(f"\n=== Utan {name} ===")
+            loss, acc = self.evaluate(test_files)
+            print(
+                f"  Effekt: loss {loss - base_loss:+.4f}, accuracy {acc - base_acc:+.2f} %-enheter"
+            )
+
+        self.theta = original_theta
 
 
 def main():
@@ -414,12 +620,12 @@ def main():
     else:
         txt_files = sorted(args.data_dir.glob("*.txt"))
         lr = PersonalPronounLogisticRegression(txt_files)
-        lr.minibatch_fit()
+        lr.minibatch_fit(iterations=100000)
         lr.save_model(args.model)
 
     test_files = sorted(args.test_dir.glob("*.txt"))
     if test_files:
-        lr.evaluate(test_files)
+        lr.ablate_blocks(test_files)
 
 
 if __name__ == "__main__":
