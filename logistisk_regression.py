@@ -58,8 +58,8 @@ class PersonalPronounLogisticRegression:
         self.LEARNING_RATE = 0.1
 
         # Random Indexing
-        self.RI_DIMENSIONS = 200
-        self.RI_NON_ZERO = 10
+        self.RI_DIMENSIONS = 50
+        self.RI_NON_ZERO = 5
         self.non_zero_values = (-1, 1)
         self.rv = None
         self.cv = None
@@ -232,7 +232,7 @@ class PersonalPronounLogisticRegression:
         exp_z = np.exp(z)
         return exp_z / np.sum(exp_z, axis=1, keepdims=True)
 
-    def compute_gradient_minibatch(self, minibatch):
+    def compute_gradient_minibatch(self, minibatch, l2_all=1e-4, l2_ri=1e-2):
         x_batch, y_batch = minibatch
         m = len(y_batch)
 
@@ -241,12 +241,22 @@ class PersonalPronounLogisticRegression:
 
         # 2. Felet (P - Y): dra bort 1 på kolumnen för det rätta pronomenet på varje rad
         # (samma sak som att skapa en one-hot-matris Y, men utan extra minne)
-        error = probs
+        error = probs.copy()
         error[np.arange(m), y_batch] -= 1.0
 
         # 3. Gradient för hela viktmatrisen: (D, m) @ (m, 16) -> (D, 16) -> transponera till (16, D)
         grad = (x_batch.T @ error).T / m
-        return grad
+
+        # 4. L2-regularisering (straffa inte bias i kolumn 0)
+        reg = np.zeros_like(self.theta)
+        reg[:, 1:] = l2_all * self.theta[:, 1:]
+
+        # Extra stark regularisering på de 200 täta RI-dimensionerna
+        n_offsets = len(self.LR_WORD_OFFSETS)
+        ri_start = 1 + n_offsets * self.V_most_common + n_offsets * self.N_POS
+        ri_end = ri_start + self.cv.shape[1]
+        reg[:, ri_start:ri_end] = l2_ri * self.theta[:, ri_start:ri_end]
+        return grad + reg
 
     def minibatch_fit(self, iterations=20000):
         """
@@ -370,14 +380,21 @@ class PersonalPronounLogisticRegression:
             )
 
             self.rv[k] = rv
-
+        # Vikt per ord baserat på hur ofta det förekommer: 1 / sqrt(count)
+        word_weights = np.array(
+            [1.0 / np.sqrt(max(1, self.word_count[w])) for w in self.word2id],
+            dtype=float,
+        )
         for tokens in self.books:
             for i, (word, *_) in enumerate(tokens):
                 focus_id = self.word2id[word.lower()]
                 for j in self.LR_WORD_OFFSETS:
                     if 0 <= i + j < len(tokens):
                         neighbor_id = self.word2id[tokens[i + j][0].lower()]
-                        self.cv[focus_id] += np.roll(self.rv[neighbor_id], shift=j)
+                        weight = word_weights[neighbor_id]
+                        self.cv[focus_id] += weight * np.roll(
+                            self.rv[neighbor_id], shift=j
+                        )
 
         norms = np.linalg.norm(self.cv, axis=1, keepdims=True)
         norms[norms == 0] = 1
