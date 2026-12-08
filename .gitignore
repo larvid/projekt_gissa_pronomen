@@ -2,3 +2,4 @@
 venv/
 .DS_Store
 modell.pkl
+modell_nn.pkl
