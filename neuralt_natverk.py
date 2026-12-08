@@ -633,7 +633,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--test-dir", type=Path, default=Path("test_data"))
-    parser.add_argument("--model", type=Path, default=Path("modell.pkl"))
+    parser.add_argument("--model", type=Path, default=Path("modell_nn.pkl"))
     parser.add_argument(
         "--load",
         action="store_true",
