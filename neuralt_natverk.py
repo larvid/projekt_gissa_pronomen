@@ -155,7 +155,7 @@ class PersonalPronounLogisticRegression:
             self.W2 = (np.random.randn(H, self.N_PRONOUNS) * np.sqrt(2.0 / H)).astype(np.float32)
             self.b2 = np.zeros((1, self.N_PRONOUNS), dtype=np.float32)
 
-    def save_model(self, filepath="modell.pkl"):
+    def save_model(self, filepath="modell_nn.pkl"):
         model_data = {
             "W1": self.W1,
             "b1": self.b1,
@@ -174,7 +174,7 @@ class PersonalPronounLogisticRegression:
             pickle.dump(model_data, f)
         print(f"Modell sparad till {filepath}")
 
-    def load_model(self, filepath="modell.pkl"):
+    def load_model(self, filepath="modell_nn.pkl"):
         with open(filepath, "rb") as f:
             model_data = pickle.load(f)
         for key, value in model_data.items():
