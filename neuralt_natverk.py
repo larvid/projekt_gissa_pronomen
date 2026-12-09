@@ -43,7 +43,7 @@ from collections import Counter
 import pickle
 
 
-class PersonalPronounLogisticRegression:
+class PersonalPronounNeuralNetwork:
     """
     Klassen bygger upp särdragen och tränar modellen.
     """
@@ -152,7 +152,9 @@ class PersonalPronounLogisticRegression:
             self.W1 = (np.random.randn(D, H) * np.sqrt(2.0 / D)).astype(np.float32)
             self.b1 = np.zeros((1, H), dtype=np.float32)
 
-            self.W2 = (np.random.randn(H, self.N_PRONOUNS) * np.sqrt(2.0 / H)).astype(np.float32)
+            self.W2 = (np.random.randn(H, self.N_PRONOUNS) * np.sqrt(2.0 / H)).astype(
+                np.float32
+            )
             self.b2 = np.zeros((1, self.N_PRONOUNS), dtype=np.float32)
 
     def save_model(self, filepath="modell_nn.pkl"):
@@ -180,6 +182,99 @@ class PersonalPronounLogisticRegression:
         for key, value in model_data.items():
             setattr(self, key, value)
         print(f"Modell laddad från {filepath}")
+
+    def demo(self):
+        nlp = spacy.load("sv_core_news_md", disable=["parser", "ner", "lemmatizer"])
+        print("\n=== Pronomen-demo ===")
+        print(
+            "Skriv en mening med * där pronomen saknas (t.ex. 'När Kajsa åt middag kom * hem')."
+        )
+        print("Skriv 'q' eller tryck Ctrl+C för att avsluta.\n")
+
+        while True:
+            try:
+                text = input("> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print("\nAvslutar demo.")
+                break
+
+            if not text or text.lower() in {"q", "quit", "exit"}:
+                print("Avslutar demo.")
+                break
+
+            doc = nlp(text)
+            tokens = []
+            gap_indices = []
+            last_propn_idx = None
+            last_noun_idx = None
+
+            for token in doc:
+                if token.is_space:
+                    continue
+
+                curr_idx = len(tokens)
+                dist_propn = (
+                    curr_idx - last_propn_idx if last_propn_idx is not None else None
+                )
+                dist_noun = (
+                    curr_idx - last_noun_idx if last_noun_idx is not None else None
+                )
+
+                tokens.append(
+                    (token.text, token.pos_, str(token.morph), dist_propn, dist_noun)
+                )
+
+                if token.text == "*":
+                    gap_indices.append(curr_idx)
+                elif token.pos_ == "PROPN":
+                    last_propn_idx = curr_idx
+                elif token.pos_ == "NOUN":
+                    last_noun_idx = curr_idx
+
+            if not gap_indices:
+                print("Hittade inga luckor (*). Försök igen.\n")
+                continue
+
+            gap_set = set(gap_indices)
+            prev_probs = None
+            prev_pron_idx = None
+            filled_words = [t[0] for t in tokens]
+
+            for nr, gap_idx in enumerate(gap_indices, start=1):
+                prev_dist = (
+                    (gap_idx - prev_pron_idx) if prev_pron_idx is not None else None
+                )
+                c, v = self._extract_gap_features(
+                    tokens, gap_idx, gap_set, prev_probs, prev_dist
+                )
+
+                v_arr = np.asarray(v, dtype=np.float32)
+                z1 = v_arr @ self.W1[c, :] + self.b1[0]
+                h1 = np.maximum(0.0, z1)
+                z2 = h1 @ self.W2 + self.b2[0]
+
+                z2 -= np.max(z2)
+                probs = np.exp(z2)
+                probs /= np.sum(probs)
+
+                # Plocka ut topp 3 för att se både vinnaren och runner-ups
+                top3 = np.argsort(probs)[-3:][::-1]
+                best_pron = self.PERSONAL_PRONOUNS[top3[0]]
+                best_pct = probs[top3[0]] * 100
+                runner_ups = ", ".join(
+                    f"{self.PERSONAL_PRONOUNS[i]} {probs[i] * 100:.1f}%"
+                    for i in top3[1:]
+                )
+
+                print(
+                    f"Lucka {nr}: {best_pron} ({best_pct:.1f}% sannolikhet)  [{runner_ups}]"
+                )
+                filled_words[gap_idx] = f"[{best_pron}]"
+
+                prev_probs = probs
+                prev_pron_idx = gap_idx
+
+            print(f"Förslag: {' '.join(filled_words)}\n")
 
     def _evaluate_books(self, test_books, test_pronouns):
         correct = 0
@@ -234,9 +329,9 @@ class PersonalPronounLogisticRegression:
         return exp_z / np.sum(exp_z, axis=1, keepdims=True)
 
     def forward(self, x_batch):
-        z1 = x_batch @ self.W1 + self.b1      # (m, D) @ (D, H) -> (m, H)
-        h1 = np.maximum(0.0, z1)              # ReLU
-        z2 = h1 @ self.W2 + self.b2           # (m, H) @ (H, 16) -> (m, 16)
+        z1 = x_batch @ self.W1 + self.b1  # (m, D) @ (D, H) -> (m, H)
+        h1 = np.maximum(0.0, z1)  # ReLU
+        z2 = h1 @ self.W2 + self.b2  # (m, H) @ (H, 16) -> (m, 16)
         probs = self._softmax_logits(z2)
         return z1, h1, probs
 
@@ -255,7 +350,7 @@ class PersonalPronounLogisticRegression:
 
         # 3. Skicka felet bakåt genom lager 2 och ReLU
         dh1 = dz2 @ self.W2.T
-        dz1 = dh1 * (z1 > 0)                  # ReLU-derivatan: 1 om z1 > 0, annars 0
+        dz1 = dh1 * (z1 > 0)  # ReLU-derivatan: 1 om z1 > 0, annars 0
 
         # 4. Gradienter för lager 1
         dW1 = (x_batch.T @ dz1) + weight_decay * self.W1
@@ -297,9 +392,10 @@ class PersonalPronounLogisticRegression:
         # ladda in svenska tokenizering och POS-taggingen från spaCy
         nlp = spacy.load("sv_core_news_md", disable=["parser", "ner", "lemmatizer"])
 
-        books = []
-
-        pronoun_positions = []
+        books = (
+            []
+        )  # lista där varje index är lista med tokens och dess info från en bok
+        pronoun_positions = []  # positionerna som antingen tränas på eller gissas på
 
         # Processa txt filer i data-mappen
         for file_path in txt_files:
@@ -629,25 +725,43 @@ class PersonalPronounLogisticRegression:
 
         self.W1 = original_W1
 
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     parser.add_argument("--test-dir", type=Path, default=Path("test_data"))
     parser.add_argument("--model", type=Path, default=Path("modell_nn.pkl"))
     parser.add_argument(
+        "--iterations",
+        type=int,
+        default=100000,
+        help="Antal iterationer som träningen pågår i (default = 100 000)",
+    )
+    parser.add_argument(
         "--load",
         action="store_true",
         help="Ladda sparad modell i stället för att träna",
     )
+    parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Starta interaktivt demo i terminalen",
+    )
     args = parser.parse_args()
 
+    if args.demo:
+        lr = PersonalPronounNeuralNetwork()
+        lr.load_model(args.model)
+        lr.demo()
+        return
+
     if args.load:
-        lr = PersonalPronounLogisticRegression()
+        lr = PersonalPronounNeuralNetwork()
         lr.load_model(args.model)
     else:
         txt_files = sorted(args.data_dir.glob("*.txt"))
-        lr = PersonalPronounLogisticRegression(txt_files)
-        lr.minibatch_fit(iterations=600000)
+        lr = PersonalPronounNeuralNetwork(txt_files)
+        lr.minibatch_fit(iterations=args.iterations)
         lr.save_model(args.model)
 
     test_files = sorted(args.test_dir.glob("*.txt"))
