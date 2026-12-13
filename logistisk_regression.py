@@ -23,8 +23,8 @@ Kodning av senaste pronomen:
 - Ett särdrag för varje senaste möjliga pronomen
     Avtagande vikt beroende på hur långt från ordet det senaste pronomet är:
     prev_pron_honom = 1 / (1 + 0.1 * d) eller 0 (enskilt)
-    
-Idéer för implementering:    
+
+Idéer för implementering:
 - Kodning av nuvarande luckas kontext vektor
     Ta fram 10 närmaste ord mha cosinus-likhet och one-hot kodar orden
 - Kodning av grupperat särdrag för person/genus
@@ -582,10 +582,6 @@ class PersonalPronounLogisticRegression:
         # facit
         y = np.asarray(labels, dtype=np.int64)
         return x, y
-
-    """
-    sjukt AI genererad kod nedan för att se vilka features som väger tyngst
-    """
 
     def ablate_blocks(self, test_files):
         n_offsets = len(self.LR_WORD_OFFSETS)

@@ -697,10 +697,6 @@ class PersonalPronounNeuralNetwork:
         y = np.asarray(labels, dtype=np.int64)
         return x, y
 
-    """
-    sjukt AI genererad kod nedan för att se vilka features som väger tyngst
-    """
-
     def ablate_blocks(self, test_files):
         test_books, test_pronouns = self._process_files(test_files, is_training=False)
 
@@ -724,7 +720,9 @@ class PersonalPronounNeuralNetwork:
 
         original_W1 = self.W1.copy()
         print("=== Baslinje (alla särdrag) ===")
-        base_loss, base_acc = self._evaluate_books(test_books, test_pronouns, print_dist=True)
+        base_loss, base_acc = self._evaluate_books(
+            test_books, test_pronouns, print_dist=True
+        )
 
         for name, (start, stop) in blocks.items():
             if start == stop:
