@@ -20,9 +20,14 @@ Kodning av senaste namn:
     prev_propn_other 1 / (1 + 0.1 * d) eller 0
 
 Kodning av senaste pronomen:
-- Ett särdrag för varje senaste möjliga pronomen och grupperat särdrag för person/genus
+- Ett särdrag för varje senaste möjliga pronomen
     Avtagande vikt beroende på hur långt från ordet det senaste pronomet är:
     prev_pron_honom = 1 / (1 + 0.1 * d) eller 0 (enskilt)
+    
+Idéer för implementering:    
+- Kodning av nuvarande luckas kontext vektor
+    Ta fram 10 närmaste ord mha cosinus-likhet och one-hot kodar orden
+- Kodning av grupperat särdrag för person/genus
     prev_pron_group_HAN = 1 / (1 + 0.1 * d) eller 0 (grupp)
     Crossed_quote = OM TRUE, halvera vikterna ovan (finns bindesträck, talstreck eller citat-tecken mellan senaste pronomen eller ej)
 
@@ -232,7 +237,7 @@ class PersonalPronounLogisticRegression:
         exp_z = np.exp(z)
         return exp_z / np.sum(exp_z, axis=1, keepdims=True)
 
-    def compute_gradient_minibatch(self, minibatch, l2_all=1e-4, l2_ri=1e-2):
+    def compute_gradient_minibatch(self, minibatch, l2_all=1e-4, l2_ri=1e-4):
         x_batch, y_batch = minibatch
         m = len(y_batch)
 
@@ -274,7 +279,7 @@ class PersonalPronounLogisticRegression:
                 print("Convergence reached")
                 break
 
-            if i % 500 == 0:
+            if i % 250 == 0:
                 loss = self.compute_loss(self.x, self.y)
                 print(f"Cross entropy loss: {loss:.3f}, iteration {i}")
 
