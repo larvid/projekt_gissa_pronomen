@@ -276,10 +276,11 @@ class PersonalPronounNeuralNetwork:
 
             print(f"Förslag: {' '.join(filled_words)}\n")
 
-    def _evaluate_books(self, test_books, test_pronouns):
+    def _evaluate_books(self, test_books, test_pronouns, print_dist=False):
         correct = 0
         total = 0
         loss_sum = 0.0
+        true_counts = np.zeros(self.N_PRONOUNS, dtype=int)
 
         for tokens, gap_indices in zip(test_books, test_pronouns):
             gap_set = set(gap_indices)
@@ -288,6 +289,8 @@ class PersonalPronounNeuralNetwork:
 
             for gap_idx in gap_indices:
                 true_id = self.pronoun2id[tokens[gap_idx][0].lower()]
+                true_counts[true_id] += 1
+
                 prev_dist = (
                     (gap_idx - prev_pron_idx) if prev_pron_idx is not None else None
                 )
@@ -317,11 +320,22 @@ class PersonalPronounNeuralNetwork:
         print(
             f"Test loss: {test_loss:.4f} | Test accuracy: {accuracy:.2f}% ({correct}/{total} rätt)"
         )
+
+        if print_dist:
+            print("\nFaktisk fördelning av pronomen i testkorpus:")
+            # Sortera från vanligast till ovanligast
+            for p_id in np.argsort(true_counts)[::-1]:
+                pron = self.PERSONAL_PRONOUNS[p_id]
+                count = true_counts[p_id]
+                pct = (count / total) * 100
+                print(f"  {pron:<6}: {count:>5} ({pct:5.2f}%)")
+            print()
+
         return test_loss, accuracy
 
     def evaluate(self, test_files):
         test_books, test_pronouns = self._process_files(test_files, is_training=False)
-        return self._evaluate_books(test_books, test_pronouns)
+        return self._evaluate_books(test_books, test_pronouns, print_dist=True)
 
     def _softmax_logits(self, z):
         z = z - np.max(z, axis=1, keepdims=True)
@@ -710,7 +724,7 @@ class PersonalPronounNeuralNetwork:
 
         original_W1 = self.W1.copy()
         print("=== Baslinje (alla särdrag) ===")
-        base_loss, base_acc = self._evaluate_books(test_books, test_pronouns)
+        base_loss, base_acc = self._evaluate_books(test_books, test_pronouns, print_dist=True)
 
         for name, (start, stop) in blocks.items():
             if start == stop:
