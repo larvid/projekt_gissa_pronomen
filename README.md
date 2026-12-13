@@ -53,7 +53,7 @@ FLAGGOR
 Flagga          Standardvärde    Beskrivning
 --data-dir      data             Mapp med .txt-filer för träning
 --test-dir      test_data        Mapp med .txt-filer för utvärdering
---model         modell.pkl       Sökväg för att spara eller ladda modellfilen
+--model         modell_nn.pkl    Sökväg för att spara eller ladda modellfilen
 --iterations    100 000          Definierar antalet iterationer en modell tränas på
 --load          (av)             Laddar sparad modell i stället för att träna om
 --demo          (av)             Laddar sparad modell och startar interaktivt demo
